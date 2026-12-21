@@ -7,9 +7,8 @@ use crate::http::Http;
 use crate::request::{BodyFraming, Headers, Request, RequestMethod};
 use crate::responder::{ResBody, Response};
 use crate::router::{Handler, Route, Router, RouterResult};
-use crate::server_builder::ServerBuilder;
+use crate::server_builder::{ServerBuilder, Sockets};
 use crate::shutdown::{Shutdown, Watch};
-use crate::tls::AsMutStream;
 use crate::util::{read_some, Deadline};
 use octane_http::http1x::Http1xReader;
 use octane_http::{HttpVersion, StatusCode};
@@ -160,6 +159,11 @@ impl Octane {
     /// runtime must call `enable_time` or `enable_all`; runtimes created by
     /// `#[tokio::main]` already enable it.
     ///
+    /// With the `io-uring` feature on Linux, connections are read and written
+    /// through the runtime's io_uring instance, which `enable_all` sets up
+    /// too, or through epoll on a runtime without one. See
+    /// [io_uring](index.html#io_uring).
+    ///
     /// # Example
     ///
     /// ```no_run
@@ -223,6 +227,8 @@ impl Octane {
         #[cfg(any(feature = "openSSL", feature = "rustls"))]
         let tls = Octane::bind_tls(&self.settings)?;
         let listener = ServerBuilder::new(port)?;
+        // how both listeners read and write their connections
+        let sockets = Sockets::new(max_connections);
         let server = Arc::new(self);
         let connections = Arc::new(Semaphore::new(max_connections));
 
@@ -231,6 +237,7 @@ impl Octane {
             use crate::task;
             let server = Arc::clone(&server);
             let connections = Arc::clone(&connections);
+            let sockets = sockets.clone();
             task!({
                 tls_listener
                     .listen_ssl(
@@ -238,6 +245,7 @@ impl Octane {
                         |stream, server| async { Octane::serve(stream, server).await },
                         server,
                         connections,
+                        sockets,
                     )
                     .await
             });
@@ -248,6 +256,7 @@ impl Octane {
             move |stream, server| async move { Octane::serve(stream, server).await },
             server,
             Arc::clone(&connections),
+            sockets,
         );
         // accepting ends once the signal has started the shutdown
         let mut accepting = pin!(accepting);
@@ -314,7 +323,7 @@ impl Octane {
 
     async fn serve<S>(stream_async: S, server: Arc<Octane>) -> Result<(), Box<dyn StdError>>
     where
-        S: AsyncRead + AsyncWrite + Unpin + AsMutStream,
+        S: AsyncRead + AsyncWrite + Unpin,
     {
         Octane::serve_http1x(stream_async, server).await
     }

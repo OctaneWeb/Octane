@@ -3,7 +3,7 @@ use crate::shutdown::Watch;
 use crate::task;
 #[cfg(any(feature = "openSSL", feature = "rustls"))]
 use crate::util::within;
-use socket2::{Domain, SockAddr, Socket, Type};
+use socket2::{Domain, SockAddr, Type};
 use std::future::{poll_fn, Future};
 use std::io::Result;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -17,6 +17,30 @@ use tokio::time::sleep;
 use tokio_openssl::SslStream;
 #[cfg(feature = "rustls")]
 use tokio_rustls::server::TlsStream;
+
+#[cfg(all(feature = "io-uring", tokio_unstable, target_os = "linux"))]
+pub(crate) use crate::uring::{Socket, Sockets};
+
+/// An accepted connection, served through epoll. See `uring::Socket` for the
+/// one served through io_uring.
+#[cfg(not(all(feature = "io-uring", tokio_unstable, target_os = "linux")))]
+pub(crate) type Socket = TcpStream;
+
+/// Turns the connections the server accepts into [`Socket`]s
+#[cfg(not(all(feature = "io-uring", tokio_unstable, target_os = "linux")))]
+#[derive(Clone, Copy)]
+pub(crate) struct Sockets;
+
+#[cfg(not(all(feature = "io-uring", tokio_unstable, target_os = "linux")))]
+impl Sockets {
+    pub(crate) fn new(_max_connections: usize) -> Sockets {
+        Sockets
+    }
+
+    pub(crate) fn socket(&self, stream: TcpStream) -> Result<Socket> {
+        Ok(stream)
+    }
+}
 
 pub struct ServerBuilder {
     socket: TcpListener,
@@ -69,7 +93,7 @@ async fn accept_bounded(
 
 impl ServerBuilder {
     pub fn new(port: u16) -> Result<Self> {
-        let socket = Socket::new(Domain::IPV4, Type::STREAM, None)?;
+        let socket = socket2::Socket::new(Domain::IPV4, Type::STREAM, None)?;
         socket.set_nonblocking(true)?;
         // must come before bind, or a restart fails while old connections
         // are still in TIME_WAIT
@@ -88,16 +112,22 @@ impl ServerBuilder {
         exec: C,
         server: Arc<Octane>,
         connections: Arc<Semaphore>,
+        sockets: Sockets,
     ) -> Result<()>
     where
         T: Future + Send + 'static,
-        C: FnOnce(TcpStream, Arc<Octane>) -> T + Send + 'static + Copy,
+        C: FnOnce(Socket, Arc<Octane>) -> T + Send + 'static + Copy,
     {
         let shutdown = server.watch_shutdown();
         // until the server shuts down, which closes the listening socket
         while let Some((stream, permit)) =
             accept_bounded(&self.socket, &connections, &shutdown).await
         {
+            // only fails to take the connection out of epoll, which closes it
+            let stream = match sockets.socket(stream) {
+                Ok(stream) => stream,
+                Err(_) => continue,
+            };
             let server = Arc::clone(&server);
             // the connection keeps its own time, see `connection_timeout`
             task!({
@@ -115,14 +145,19 @@ impl ServerBuilder {
         exec: C,
         server: Arc<Octane>,
         connections: Arc<Semaphore>,
+        sockets: Sockets,
     ) where
         T: Future + Send + 'static,
-        C: FnOnce(SslStream<TcpStream>, Arc<Octane>) -> T + Send + 'static + Copy,
+        C: FnOnce(SslStream<Socket>, Arc<Octane>) -> T + Send + 'static + Copy,
     {
         let shutdown = server.watch_shutdown();
         while let Some((tcp_stream, permit)) =
             accept_bounded(&self.socket, &connections, &shutdown).await
         {
+            let tcp_stream = match sockets.socket(tcp_stream) {
+                Ok(stream) => stream,
+                Err(_) => continue,
+            };
             let acceptor = acceptor.clone();
             let server = Arc::clone(&server);
             let connection_timeout = server.settings.connection_timeout;
@@ -144,14 +179,19 @@ impl ServerBuilder {
         exec: C,
         server: Arc<Octane>,
         connections: Arc<Semaphore>,
+        sockets: Sockets,
     ) where
         T: Future + Send + 'static,
-        C: FnOnce(TlsStream<TcpStream>, Arc<Octane>) -> T + Send + 'static + Copy,
+        C: FnOnce(TlsStream<Socket>, Arc<Octane>) -> T + Send + 'static + Copy,
     {
         let shutdown = server.watch_shutdown();
         while let Some((tcp_stream, permit)) =
             accept_bounded(&self.socket, &connections, &shutdown).await
         {
+            let tcp_stream = match sockets.socket(tcp_stream) {
+                Ok(stream) => stream,
+                Err(_) => continue,
+            };
             let acceptor = acceptor.clone();
             let server = Arc::clone(&server);
             let connection_timeout = server.settings.connection_timeout;

@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 // of requests. Writes at least this large on their own skip the buffer, and
 // a buffer that grew past it is released once written, rather than kept for
 // as long as the connection stays open.
-const WRITE_BUFFER: usize = 64 * 1024;
+pub(crate) const WRITE_BUFFER: usize = 64 * 1024;
 
 pub(crate) struct Connection<S> {
     io: S,

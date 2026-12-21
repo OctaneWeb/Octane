@@ -71,6 +71,8 @@
 //! as they were sent and matched without regard to case.
 //! - `rustls`: To use rustls for ssl.
 //! - `openSSL`: To use openssl for ssl.
+//! - `io-uring`: On Linux, to read and write connections through io_uring
+//! rather than epoll, see [io_uring](#io_uring).
 //! - `std`: The tokio based server, everything except [`portable`]. All the
 //! features above imply it.
 //! - `default`: The default set includes std, faithful, query_strings, cookies,
@@ -98,6 +100,28 @@
 //! ```toml
 //! octane = { version = "0.3", default-features = false, features = ["wasm", "url_variables"] }
 //! ```
+//!
+//! ## io_uring
+//!
+//! On Linux, the `io-uring` feature serves connections, plain and TLS,
+//! through tokio's io_uring `NetRing`: each read and write is an operation
+//! submitted to the runtime's io_uring instance, and receives take their
+//! buffer from a pool the server shares only once data arrives. It needs a
+//! fork of tokio, patched in for every crate of the workspace, and tokio's
+//! unstable APIs:
+//!
+//! ```toml
+//! [dependencies]
+//! octane = { version = "0.3", features = ["io-uring"] }
+//!
+//! [patch.crates-io]
+//! tokio = { git = "https://github.com/Daksh14/tokio", branch = "daksh14/ring-net-data-structure" }
+//! ```
+//!
+//! built with `RUSTFLAGS="--cfg tokio_unstable"`. Runtimes made by
+//! `#[tokio::main]` or with `enable_all` have io_uring then. A runtime without
+//! it, or a kernel older than 5.19, is served through epoll as usual. On other
+//! systems the feature does nothing.
 //!
 //! **Note**: If both `rustls` and `openSSL` features are enabled then
 //! octane will throw a `compile_error!`
@@ -172,6 +196,8 @@ pub(crate) mod shutdown;
 pub(crate) mod time;
 #[cfg(feature = "std")]
 pub(crate) mod tls;
+#[cfg(all(feature = "io-uring", tokio_unstable, target_os = "linux"))]
+pub(crate) mod uring;
 #[cfg(feature = "std")]
 pub(crate) mod util;
 
@@ -207,3 +233,8 @@ pub mod prelude {
 
 #[cfg(all(feature = "openSSL", feature = "rustls"))]
 compile_error!("openSSL and rustls are both enabled, you may want to remove one of them");
+
+#[cfg(all(feature = "io-uring", target_os = "linux", not(tokio_unstable)))]
+compile_error!(
+    "the io-uring feature uses tokio's unstable io_uring API, build with RUSTFLAGS=\"--cfg tokio_unstable\""
+);

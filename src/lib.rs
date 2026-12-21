@@ -16,7 +16,9 @@
 //! While minimising dependencies, Octane thrives to be a high performance
 //! web server while being easy to use at the same time.
 //!
-//! You can find other docs at the [OctaneSite]().
+//! This is a documentation reference. It's best used if you know what you are looking for
+//! If you don't then start with https://github.com/OctaneWeb/octane-examples Octane examples
+//! github repository.
 //!
 //! # Example
 //!

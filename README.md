@@ -54,6 +54,58 @@ async fn main() -> Result<(), Box<dyn Error>> {
 }
 ```
 
+## Async functions with `#[route]`
+
+`#[route(METHOD, "/path")]` turns an `async fn` into a route, leave the method out to answer all of them. The path is checked
+when compiling. After the request and the response, the function takes:
+
+- url variables, as a `&str` parameter with the name used in the path
+- shared state, like a database handle or an `Arc`, by reference
+
+Call the function with its state and `register` the result.
+
+```rust
+use octane::macros::route; // not in the prelude, `route!` has the same name there
+use octane::prelude::*;
+use std::error::Error;
+use std::sync::Arc;
+
+struct Db; // your database handle
+
+impl Db {
+    async fn user_name(&self, id: &str) -> String {
+        format!("user {}", id)
+    }
+}
+
+#[route(GET, "/users/:id")]
+async fn user(_req: &MatchedRequest<'_>, res: &mut Response<'_>, id: &str, db: &Arc<Db>) -> Flow {
+    res.send(db.user_name(id).await);
+    Flow::Stop
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let db = Arc::new(Db);
+    let mut app = Octane::new();
+
+    app.register(user(Arc::clone(&db)))?;
+
+    // the same state in a closure: list it in brackets, it's cloned for you
+    app.get(
+        "/first",
+        route_async!([db], |req, res| {
+            res.send(db.user_name("1").await);
+            Flow::Stop
+        }),
+    )?;
+
+    app.listen(8000, || println!("Server Started!")).await
+}
+```
+
+On compilers before Rust 1.97, importing `#[route]` hides the synchronous `route!` macro in that module, write `octane::route!` there.
+
 # Road to production [beta stage]
 
 The initial version of this web server was written by hand, both the parser and router 5 years ago during 2020. Since then there's various fuzzing implementations and tests to test the integrity of 

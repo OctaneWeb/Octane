@@ -108,6 +108,29 @@ impl<F: Send + Sync> AsyncHandler for AsyncClosure<F> {
     }
 }
 
+/// A route made from an `async fn` with the
+/// [`#[route]`](../macros/attr.route.html) attribute: a method, a path and
+/// the handler. Add it with
+/// [`Octane::register`](../struct.Octane.html#method.register) or
+/// [`Router::register`].
+#[must_use = "a route does nothing until it is passed to `register`"]
+pub struct Endpoint {
+    method: RequestMethod,
+    path: &'static str,
+    handler: Handler,
+}
+
+impl Endpoint {
+    #[doc(hidden)]
+    pub fn new(method: RequestMethod, path: &'static str, handler: Handler) -> Self {
+        Endpoint {
+            method,
+            path,
+            handler,
+        }
+    }
+}
+
 /// The router structure defines the routes and stores them along with
 /// their indexes. Router methods can be used with this struct and also
 /// the main server structure.
@@ -124,6 +147,11 @@ impl Router {
         Router {
             routes: Routes::new(),
         }
+    }
+    /// Add a route made with the [`#[route]`](../macros/attr.route.html)
+    /// attribute
+    pub fn register(&mut self, route: Endpoint) -> RouterResult {
+        self.routes.insert(route.method, route.path, route.handler)
     }
     // append the routes stored in a custom Router to the self Router
     pub(crate) fn append(&mut self, router: Self) {
@@ -211,8 +239,38 @@ macro_rules! route {
 ///     }),
 /// );
 /// ```
+///
+/// State shared between handlers, like a database handle or an `Arc`, goes
+/// in brackets before the closure. It is cloned once, when the handler is
+/// made, so the variable can be used for the next route too. The body
+/// borrows that clone.
+///
+/// ```
+/// use octane::prelude::*;
+/// use std::sync::Arc;
+///
+/// let greeting = Arc::new(String::from("Hello"));
+/// let mut app = Octane::new();
+/// app.get(
+///     "/",
+///     route_async!([greeting], |req, res| {
+///         res.send(greeting.to_string());
+///         Flow::Stop
+///     }),
+/// );
+/// app.get(
+///     "/bye",
+///     route_async_stop!([greeting], |req, res| {
+///         res.send(format!("{} and goodbye", greeting));
+///     }),
+/// );
+/// ```
 #[macro_export]
 macro_rules! route_async {
+    ( [ $( $state : ident ),* $(,)? ], | $req : ident, $res : ident | $body : expr ) => {{
+        $( let $state = ::std::clone::Clone::clone(&$state); )*
+        $crate::route_async!(|$req, $res| $body)
+    }};
     ( | $req : ident, $res : ident | $body : expr ) => {{
         $crate::router::Handler::from_async(
             #[allow(unused_variables)]
@@ -228,8 +286,8 @@ macro_rules! route_async {
 /// [`Flow::Next`](enum.Flow.html) implicitly
 #[macro_export]
 macro_rules! route_async_next {
-    ( | $req : ident, $res : ident | $body : expr ) => {{
-        $crate::route_async!(|$req, $res| {
+    ( $( [ $( $state : ident ),* $(,)? ], )? | $req : ident, $res : ident | $body : expr ) => {{
+        $crate::route_async!($( [ $( $state ),* ], )? |$req, $res| {
             $body;
             $crate::router::Flow::Next
         })
@@ -240,8 +298,8 @@ macro_rules! route_async_next {
 /// [`Flow::Stop`](enum.Flow.html) implicitly
 #[macro_export]
 macro_rules! route_async_stop {
-    ( | $req : ident, $res : ident | $body : expr ) => {{
-        $crate::route_async!(|$req, $res| {
+    ( $( [ $( $state : ident ),* $(,)? ], )? | $req : ident, $res : ident | $body : expr ) => {{
+        $crate::route_async!($( [ $( $state ),* ], )? |$req, $res| {
             $body;
             $crate::router::Flow::Stop
         })
@@ -269,7 +327,7 @@ macro_rules! route_async_stop {
 #[macro_export]
 macro_rules! route_next {
     ( | $req : ident, $res : ident | $body : expr ) => {{
-        route!(|$req, $res| {
+        $crate::route!(|$req, $res| {
             $body;
             Flow::Next
         })
@@ -297,7 +355,7 @@ macro_rules! route_next {
 #[macro_export]
 macro_rules! route_stop {
     ( | $req : ident, $res : ident | $body : expr ) => {{
-        route!(|$req, $res| {
+        $crate::route!(|$req, $res| {
             $body;
             Flow::Stop
         })

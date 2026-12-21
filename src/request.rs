@@ -174,45 +174,203 @@ impl<'a> Header<'a> {
 ///     }),
 /// );
 /// ```
-#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Headers<'a> {
     // every line was checked by `parse`, joined by CRLF, empty for none
     block: &'a str,
+    // where the headers are in `block`
+    index: Index,
+}
+
+/// How many headers are found once, when their block is checked. Lookups in
+/// a block with more go through all of it each time, as they do in one too
+/// long for the offsets of [`Span`].
+const INDEXED: usize = 32;
+
+/// Where one header is in its block, as byte offsets: the name, and the
+/// value without the whitespace around it
+#[derive(Clone, Copy, Default)]
+struct Span {
+    name: u16,
+    colon: u16,
+    value: u16,
+    end: u16,
+}
+
+impl Span {
+    fn header<'a>(&self, block: &'a str) -> Header<'a> {
+        // a span always lies within the block it was found in, on ASCII
+        let at = |from: u16, to: u16| block.get(usize::from(from)..usize::from(to));
+        Header {
+            name: at(self.name, self.colon).unwrap_or_default(),
+            value: at(self.value, self.end).unwrap_or_default(),
+        }
+    }
+}
+
+/// Where the headers of a block are, found while it was checked. Offsets
+/// rather than slices, so that it outlives the buffer moving: a request's
+/// block is checked before its body is read, which may move it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Index {
+    spans: [Span; INDEXED],
+    // how many of `spans` are headers
+    found: u8,
+    // whether they are all of the block's headers. If not, lookups go
+    // through the block instead, as they do for `Headers::default()`
+    all: bool,
+}
+
+impl Index {
+    // Add the header `line` starting at offset `start` in its block, false
+    // when there is no room left
+    fn push(&mut self, start: usize, line: &[u8], header: &octane_http::http1x::Header) -> bool {
+        let span = match self.spans.get_mut(usize::from(self.found)) {
+            Some(span) => span,
+            None => return false,
+        };
+        let colon = start + header.name.len();
+        // `Header::parse` trimmed this whitespace off the front of the value
+        let lead = line[header.name.len() + 1..]
+            .iter()
+            .take_while(|&&b| b == b' ' || b == b'\t')
+            .count();
+        let value = colon + 1 + lead;
+        // every offset is within the block, which `parse` only indexes when
+        // they all fit
+        *span = Span {
+            name: start as u16,
+            colon: colon as u16,
+            value: value as u16,
+            end: (value + header.value.len()) as u16,
+        };
+        self.found += 1;
+        true
+    }
+}
+
+/// Where the next CRLF in `bytes` starts
+fn find_crlf(bytes: &[u8]) -> Option<usize> {
+    let mut from = 0;
+    while let Some(cr) = bytes[from..].iter().position(|&b| b == b'\r') {
+        let cr = from + cr;
+        if bytes.get(cr + 1) == Some(&b'\n') {
+            return Some(cr);
+        }
+        from = cr + 1;
+    }
+    None
+}
+
+impl PartialEq for Headers<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        // the index is found from the block
+        self.block == other.block
+    }
+}
+
+impl Eq for Headers<'_> {}
+
+impl std::fmt::Debug for Headers<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Headers")
+            .field("block", &self.block)
+            .finish()
+    }
 }
 
 impl<'a> Headers<'a> {
     /// Check a header block, the lines between the request line and the
     /// empty line. Every field needs a token for a name and a value without
     /// control characters but HTAB, whatever the features: a lenient check
-    /// is how framing headers get smuggled past a proxy.
+    /// is how framing headers get smuggled past a proxy. Where each header
+    /// is gets noted on the way, so that lookups don't have to go through
+    /// the block again.
     pub(crate) fn parse(block: &'a str) -> Option<Self> {
-        octane_http::http1x::Headers::parse(block.as_bytes()).ok()?;
-        Some(Self { block })
+        let bytes = block.as_bytes();
+        let mut index = Index {
+            all: bytes.len() <= usize::from(u16::MAX),
+            ..Index::default()
+        };
+        // the lines are split like `octane_http::http1x::Headers::parse`
+        // does, at every CRLF, so a CRLF at the end leaves an empty line,
+        // which isn't a header
+        let mut start = 0;
+        while !bytes.is_empty() && start <= bytes.len() {
+            let rest = &bytes[start..];
+            let len = find_crlf(rest).unwrap_or(rest.len());
+            let line = &rest[..len];
+            let header = octane_http::http1x::Header::parse(line).ok()?;
+            if index.all {
+                index.all = index.push(start, line, &header);
+            }
+            start += len + CRLF.len();
+        }
+        Some(Self { block, index })
     }
 
-    /// Headers for a block that was already checked by [`Headers::parse`]
-    pub(crate) fn checked(block: &'a str) -> Self {
-        Self { block }
+    /// Headers for a block that was already checked by [`Headers::parse`],
+    /// with the index it found
+    pub(crate) fn checked(block: &'a str, index: Index) -> Self {
+        Self { block, index }
+    }
+
+    /// Where the headers are, for [`Headers::checked`]
+    pub(crate) fn index(&self) -> Index {
+        self.index
+    }
+
+    // The header after the one `at` points to, moving `at` on: an index in
+    // the spans, or the offset of the next line in a block that wasn't
+    // indexed
+    fn next_header(&self, at: &mut usize) -> Option<Header<'a>> {
+        if self.index.all {
+            let span = self.index.spans[..usize::from(self.index.found)].get(*at)?;
+            *at += 1;
+            return Some(span.header(self.block));
+        }
+        let block = self.block;
+        while !block.is_empty() && *at <= block.len() {
+            let rest = &block.as_bytes()[*at..];
+            let len = find_crlf(rest).unwrap_or(rest.len());
+            // CRLF is ASCII, so these are character boundaries
+            let line = block.get(*at..*at + len).unwrap_or_default();
+            *at += len + CRLF.len();
+            if let Some((name, value)) = line.split_once(':') {
+                return Some(Header {
+                    name,
+                    value: value.trim_matches(|c| c == SP || c == HT),
+                });
+            }
+        }
+        None
+    }
+
+    // Every header, borrowing these headers rather than copying them like
+    // `iter` does
+    fn each(&self) -> impl Iterator<Item = Header<'a>> + '_ {
+        let mut at = 0;
+        std::iter::from_fn(move || self.next_header(&mut at))
+    }
+
+    // The values of every header named `name`, like `get_all` but borrowing
+    // these headers
+    fn values<'s>(&'s self, name: &'s str) -> impl Iterator<Item = &'a str> + 's {
+        self.each()
+            .filter(move |header| header.name.eq_ignore_ascii_case(name))
+            .map(|header| header.value)
     }
 
     /// Every header, in the order they were sent
     pub fn iter(&self) -> impl Iterator<Item = Header<'a>> + 'a {
-        let block = self.block;
-        block
-            .split("\r\n")
-            .filter(move |_| !block.is_empty())
-            .filter_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                Some(Header {
-                    name,
-                    value: value.trim_matches(|c| c == SP || c == HT),
-                })
-            })
+        let headers = *self;
+        let mut at = 0;
+        std::iter::from_fn(move || headers.next_header(&mut at))
     }
 
     /// The value of the first header named `name`
     pub fn get(&self, name: &str) -> Option<&'a str> {
-        self.get_all(name).next()
+        self.values(name).next()
     }
 
     /// The values of every header named `name`, in order. A header that can
@@ -233,7 +391,10 @@ impl<'a> Headers<'a> {
 
     /// How many headers there are
     pub fn len(&self) -> usize {
-        self.iter().count()
+        if self.index.all {
+            return usize::from(self.index.found);
+        }
+        self.each().count()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -243,12 +404,12 @@ impl<'a> Headers<'a> {
     /// How many `Host` fields the request had. HTTP/1.1 requests need
     /// exactly one (RFC 9112 section 3.2)
     pub(crate) fn host_count(&self) -> usize {
-        self.get_all("host").count()
+        self.values("host").count()
     }
 
     /// Whether the `Connection` header lists `option`, like `close`
     pub(crate) fn connection_has(&self, option: &str) -> bool {
-        self.get_all("connection").any(|value| {
+        self.values("connection").any(|value| {
             value.split(',').any(|member| {
                 member
                     .trim_matches(|c| c == SP || c == HT)
@@ -264,7 +425,7 @@ impl<'a> Headers<'a> {
     pub(crate) fn content_length(&self, max: usize) -> Result<usize, StatusCode> {
         let mut digits: Option<&str> = None;
         for member in self
-            .get_all("content-length")
+            .values("content-length")
             .flat_map(|value| value.split(','))
         {
             let member = member.trim_matches(|c| c == SP || c == HT);
@@ -309,7 +470,7 @@ impl<'a> Headers<'a> {
         }
         // the codings of every Transfer-Encoding field, in order
         let mut codings = self
-            .get_all("transfer-encoding")
+            .values("transfer-encoding")
             .flat_map(|value| value.split(','))
             .map(|coding| coding.trim_matches(|c| c == SP || c == HT));
         let first = codings.next();
@@ -381,7 +542,7 @@ impl<'a> Request<'a> {
     ) -> Option<Self> {
         // borrowed from the head like the headers, from every Cookie field
         #[cfg(feature = "cookies")]
-        let cookies = headers.get_all("cookie").flat_map(Cookie::parse).collect();
+        let cookies = headers.values("cookie").flat_map(Cookie::parse).collect();
         Some(Self {
             request_line,
             headers,
@@ -394,7 +555,8 @@ impl<'a> Request<'a> {
     /// body bytes that weren't already buffered alongside the head.
     ///
     /// `head` is where the header block is in `data`, already checked by
-    /// [`Headers::parse`], and `framing` how its body is delimited. The
+    /// [`Headers::parse`], `index` where its headers are, as that found, and
+    /// `framing` how its body is delimited. The
     /// headers are a view of `data`, made once the body is read: reading it
     /// may move the buffer. `body_start` is the offset in `data` immediately
     /// after the request head. Whatever of the body wasn't buffered yet is
@@ -406,6 +568,7 @@ impl<'a> Request<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn from_raw<T: AsyncRead + Unpin>(
         head: Range<usize>,
+        index: Index,
         framing: BodyFraming,
         request_line: RequestLine,
         data: &'a mut Vec<u8>,
@@ -432,7 +595,7 @@ impl<'a> Request<'a> {
         let body = data
             .get(body_start..body_end)
             .ok_or(StatusCode::BadRequest)?;
-        let request = Self::parse(request_line, Headers::checked(block), body)
+        let request = Self::parse(request_line, Headers::checked(block, index), body)
             .ok_or(StatusCode::BadRequest)?;
         Ok((request, body_end))
     }
@@ -1072,6 +1235,11 @@ mod test {
         (data, head, block.len())
     }
 
+    // where the headers of `block` are, for `from_raw`
+    fn index(block: &str) -> Index {
+        Headers::parse(block).unwrap().index()
+    }
+
     fn framing(block: &str, max: usize) -> Result<BodyFraming, StatusCode> {
         Headers::parse(block)
             .unwrap()
@@ -1084,6 +1252,7 @@ mod test {
         let (mut data, head, start) = buffered(block, b"he");
         let (request, end) = Request::from_raw(
             head,
+            index(block),
             framing(block, 16).unwrap(),
             RequestLine::parse("POST / HTTP/1.1").unwrap(),
             &mut data,
@@ -1109,6 +1278,7 @@ mod test {
         let (mut data, head, start) = buffered(block, b"hello");
         let (request, end) = Request::from_raw(
             head,
+            index(block),
             framing(block, 16).unwrap(),
             RequestLine::parse("POST / HTTP/1.1").unwrap(),
             &mut data,
@@ -1137,6 +1307,7 @@ mod test {
         let (mut data, head, start) = buffered(block, b"he");
         let incomplete = Request::from_raw(
             head,
+            index(block),
             framing(block, 5).unwrap(),
             RequestLine::parse("POST / HTTP/1.1").unwrap(),
             &mut data,
@@ -1184,6 +1355,7 @@ mod test {
         let mut reader = Trickle { bytes: wire, step };
         let (request, end) = Request::from_raw(
             head,
+            index(block),
             BodyFraming::Chunked,
             RequestLine::parse("POST / HTTP/1.1").unwrap(),
             &mut data,

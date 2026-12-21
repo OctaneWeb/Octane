@@ -47,41 +47,76 @@ pub(crate) async fn within<F: Future>(limit: Option<Duration>, future: F) -> Opt
 /// [`within`] for a connection's successive waits, reusing one timer.
 ///
 /// A new timeout clones the runtime's handle, a reference count every worker
-/// thread shares, and registers a timer of its own. Moving this one's
-/// deadline later, as each wait does when the limit stays the same, only
-/// updates it, so a connection pays for its timer once rather than per
-/// request.
+/// thread shares, and registers a timer of its own, so a connection keeps
+/// one timer for all its waits. It isn't moved for every wait either: that
+/// reads the clock, a cost every request would pay. A wait that starts while
+/// the timer is set for an earlier one keeps it, and when it goes off gets a
+/// full limit from then instead of ending. So a wait ends between one and
+/// two limits after it started, and the clock is read about once a limit
+/// while the connection is busy.
 pub(crate) struct Deadline {
     /// How long each wait may take, `None` for no limit
     pub(crate) limit: Option<Duration>,
     sleep: Option<Pin<Box<Sleep>>>,
+    // the limit the timer was set for, `None` before it was
+    armed: Option<Duration>,
+    // whether a wait started after the timer was set, which gets more time
+    // when it goes off
+    renewed: bool,
 }
 
 impl Deadline {
     pub(crate) fn new(limit: Option<Duration>) -> Self {
-        Self { limit, sleep: None }
+        Self {
+            limit,
+            sleep: None,
+            armed: None,
+            renewed: false,
+        }
     }
 
-    /// Run `future` for at most `limit` from now, `None` if it ran out of time
+    /// Run `future` for at least `limit`, and less than twice that, `None`
+    /// if it ran out of time
     pub(crate) async fn run<F: Future>(&mut self, future: F) -> Option<F::Output> {
         let limit = match self.limit {
             Some(limit) => limit,
             None => return Some(future.await),
         };
-        let deadline = Instant::now() + limit;
         let sleep = match &mut self.sleep {
-            Some(sleep) => {
-                sleep.as_mut().reset(deadline);
+            // set for an earlier wait with the same limit, which this one
+            // started after
+            Some(sleep) if self.armed == Some(limit) => {
+                self.renewed = true;
                 sleep
             }
-            None => self.sleep.insert(Box::pin(sleep_until(deadline))),
+            sleep => {
+                let deadline = Instant::now() + limit;
+                self.armed = Some(limit);
+                self.renewed = false;
+                match sleep {
+                    Some(sleep) => {
+                        sleep.as_mut().reset(deadline);
+                        sleep
+                    }
+                    None => sleep.insert(Box::pin(sleep_until(deadline))),
+                }
+            }
         };
+        let renewed = &mut self.renewed;
         let mut future = pin!(future);
         poll_fn(|cx| {
             if let Poll::Ready(output) = future.as_mut().poll(cx) {
                 return Poll::Ready(Some(output));
             }
-            sleep.as_mut().poll(cx).map(|()| None)
+            while sleep.as_mut().poll(cx).is_ready() {
+                if !std::mem::take(renewed) {
+                    return Poll::Ready(None);
+                }
+                // the timer was for a wait before this one, which gets a
+                // whole limit from now
+                sleep.as_mut().reset(Instant::now() + limit);
+            }
+            Poll::Pending
         })
         .await
     }

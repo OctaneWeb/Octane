@@ -445,7 +445,7 @@ impl Octane {
         // The head is a view of `data` until the body is read, which may
         // move the buffer: what's needed of it is taken out first, and the
         // headers are made again from where they are in `data` afterwards.
-        let (request_line, head, framing, buffered_body_len, expects) = {
+        let (request_line, head, index, framing, buffered_body_len, expects) = {
             let raw = match Http1xReader::new(&mut *stream, data).await {
                 Ok(raw) => raw,
                 Err(code) => return Octane::fail(stream, code).await,
@@ -472,7 +472,14 @@ impl Octane {
             let framing = headers.body_framing(version, settings.max_body_size);
             let expects = buffered_body_len == 0
                 && expects_continue(&headers, version, settings.max_body_size);
-            (request_line, head, framing, buffered_body_len, expects)
+            (
+                request_line,
+                head,
+                headers.index(),
+                framing,
+                buffered_body_len,
+                expects,
+            )
         };
         // The raw view has ended, so `data` can be borrowed mutably again.
         let body_start = data.len() - buffered_body_len;
@@ -485,6 +492,7 @@ impl Octane {
         }
         let (request, body_end) = match Request::from_raw(
             head,
+            index,
             framing,
             request_line,
             data,

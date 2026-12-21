@@ -1,5 +1,6 @@
 extern crate proc_macro;
 
+mod route;
 mod status;
 mod util;
 
@@ -11,4 +12,10 @@ use proc_macro::TokenStream;
 #[proc_macro]
 pub fn status_codes(toks: TokenStream) -> TokenStream {
     status::status_codes(toks)
+}
+
+/// Turn an `async fn` into a route, see `octane::macros::route`
+#[proc_macro_attribute]
+pub fn route(attr: TokenStream, item: TokenStream) -> TokenStream {
+    route::route(attr, item)
 }

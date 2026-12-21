@@ -6,7 +6,7 @@ use crate::error::Error;
 use crate::http::Http;
 use crate::request::{BodyFraming, Headers, Request, RequestMethod};
 use crate::responder::{ResBody, Response};
-use crate::router::{Handler, Route, Router, RouterResult};
+use crate::router::{Endpoint, Handler, Route, Router, RouterResult};
 use crate::server_builder::{ServerBuilder, Sockets};
 use crate::shutdown::{Shutdown, Watch};
 use crate::util::{read_some, Deadline};
@@ -148,6 +148,11 @@ impl Octane {
     /// you'll have total 3 + 3 routes in the Octane struct.
     pub fn with_router(&mut self, router: Router) {
         self.router.append(router);
+    }
+    /// Add a route made with the [`#[route]`](macros/attr.route.html)
+    /// attribute, see there for an example
+    pub fn register(&mut self, route: Endpoint) -> RouterResult {
+        self.router.register(route)
     }
     /// Start listening on the port specified, the listen
     /// function also starts the Ssl server if the features

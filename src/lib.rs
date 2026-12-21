@@ -212,6 +212,76 @@ pub use octane_http as portable;
 /// `wasm32-wasip3` target.
 #[cfg(all(feature = "wasm", target_os = "wasi", target_env = "p3"))]
 pub mod wasip3;
+/// The [`#[route]`](macros/attr.route.html) attribute. It isn't in the
+/// [`prelude`], where the name is taken by the `route!` macro. With both
+/// imported, `#[route]` and `route!` work next to each other on Rust 1.97 and
+/// later. Older compilers only see the attribute, write `octane::route!` for
+/// the macro there. The other macros aren't affected.
+#[cfg(feature = "std")]
+pub mod macros {
+    /// Turn an `async fn` into a route.
+    ///
+    /// The attribute takes the method (`GET`, `HEAD`, `POST`, `PUT`,
+    /// `DELETE` or `PATCH`, leave it out for every method) and the path,
+    /// which is checked when compiling. The function takes:
+    ///
+    /// 1. the request and the response
+    /// 2. any url variables of the path, as a `&str` parameter with the
+    ///    variable's name. They are also in `req.vars`. Needs the
+    ///    `url_variables` feature.
+    /// 3. any state, like a database handle or an `Arc`, by reference
+    ///
+    /// Calling the function with the state it needs, by value, gives the
+    /// route for [`Octane::register`](crate::Octane::register). The state is
+    /// kept with the route and not cloned per request.
+    ///
+    /// ```
+    /// # #[cfg(feature = "url_variables")]
+    /// # mod example {
+    /// use octane::macros::route;
+    /// use octane::prelude::*;
+    /// use std::collections::HashMap;
+    /// use std::sync::Arc;
+    ///
+    /// type Users = HashMap<String, String>;
+    ///
+    /// #[route(GET, "/users/:id")]
+    /// async fn user(
+    ///     _req: &MatchedRequest<'_>,
+    ///     res: &mut Response<'_>,
+    ///     id: &str,
+    ///     users: &Arc<Users>,
+    /// ) -> Flow {
+    ///     match users.get(id) {
+    ///         Some(name) => res.send(name.clone()),
+    ///         None => res.status(octane::StatusCode::NotFound).send("no such user"),
+    ///     };
+    ///     Flow::Stop
+    /// }
+    ///
+    /// # pub fn main() {
+    /// let users = Arc::new(Users::new());
+    /// let mut app = Octane::new();
+    /// app.register(user(Arc::clone(&users))).unwrap();
+    /// # }
+    /// # }
+    /// # #[cfg(feature = "url_variables")]
+    /// # example::main();
+    /// ```
+    ///
+    /// Paths that could never match are refused:
+    ///
+    /// ```compile_fail
+    /// use octane::macros::route;
+    /// use octane::prelude::*;
+    ///
+    /// #[route(GET, "users//:id")]
+    /// async fn user(_req: &MatchedRequest<'_>, _res: &mut Response<'_>) -> Flow {
+    ///     Flow::Stop
+    /// }
+    /// ```
+    pub use octane_macros::route;
+}
 pub use octane_http::StatusCode;
 /// Prelude here brings in scope, the [`Route`](router/trait.Route.html) and
 /// [`Config`](config/trait.Config.html) trait, [`Octane`](struct.Octane.html) main server
@@ -220,10 +290,13 @@ pub use octane_http::StatusCode;
 /// [`route_stop`](macro.route_stop.html) macros and their async counterparts
 /// [`route_async`](macro.route_async.html),
 /// [`route_async_next`](macro.route_async_next.html) and
-/// [`route_async_stop`](macro.route_async_stop.html)
+/// [`route_async_stop`](macro.route_async_stop.html). For the `#[route]`
+/// attribute, see [`macros`](macros/index.html).
 #[cfg(feature = "std")]
 pub mod prelude {
     pub use crate::config::Config;
+    pub use crate::request::MatchedRequest;
+    pub use crate::responder::Response;
     pub use crate::Octane;
     pub use crate::{
         route, route_async, route_async_next, route_async_stop, route_next, route_stop,

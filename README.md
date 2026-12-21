@@ -1,5 +1,5 @@
 <p align="center">
-    <img src="https://avatars.githubusercontent.com/u/65298932" width="500">
+    <img src="https://avatars.githubusercontent.com/u/65298932" width="200">
 </p>
 <h1 align="center">Octane 🚀</h1>
 <p float="left">
@@ -9,6 +9,9 @@
     <a href="https://crates.io/crates/octane" title="Crates.io"><img src="https://img.shields.io/crates/v/octane"></a>
     <a href="https://discord.gg/j6PsmNC" title="Discord server"><img src="https://img.shields.io/discord/708306551705698446"></a>
 </p>
+
+[Latest docs](https://docs.rs/octane/0.3.0/octane/)
+
 
 A high-powered web server aimed at minimizing dependencies while maintaining speed. Modeled after Express, a popular Javascript web framework, Octane combines the speed of Rust with the ease-of-use and flexibility of Express to create the optimal user experience.
 

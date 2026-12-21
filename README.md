@@ -31,7 +31,10 @@ Templating frameworks like topcoat should be supported on top of Octane, since O
 
 #  Basic Usage 
 
-Create an octane instance, and then you can register your methods on it using `app.METHOD()`
+Create an octane instance, and then you can register your methods on it using `app.METHOD()` without async handlers.
+
+See async handlers in tests
+https://github.com/OctaneWeb/Octane/blob/develop/tests/async_handlers.rs
 
 ```rust
 use octane::prelude::*;
@@ -46,11 +49,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     app.get(
         "/",
-        route!(|req, res| {
-            res.send_file("templates/test.html").expect("File not found!");
-            Flow::Next
+        route_async!(|req, res| {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            res.send("Hello, World");
+            Flow::Stop
         }),
-    )?;
+    );
 
     app.add(Octane::static_dir("templates"))?;
     app.listen(8000, || println!("Server Started!")).await

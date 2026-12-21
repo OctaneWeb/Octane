@@ -1,6 +1,6 @@
 [package]
 name = "octane"
-version = "0.3.0"
+version = "0.3.1"
 authors = ["weegee <41485688+Daksh14@users.noreply.github.com>", "aplet123 <aplet@aplet.me>"]
 description = "A web server which is express-like, intuitive and high-powered"
 license-file = "LICENSE"
@@ -27,6 +27,11 @@ path = "octane_http"
 version = "0.1"
 default-features = false
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# for `ENOBUFS`, see the `io-uring` feature. tokio, mio and socket2 already
+# depend on it there
+libc = { version = "0.2.168", optional = true }
+
 [features]
 default = ["std", "faithful", "query_strings", "cookies", "url_variables", "raw_headers"]
 # The tokio server and everything built on it. Without it the crate is
@@ -51,10 +56,21 @@ openSSL = ["std", "openssl", "tokio-openssl"]
 wasm = ["octane_http/wasm"]
 # exposes the parsers to the fuzz targets in octane_http/fuzz, not a stable API
 fuzzing = ["std"]
+# Linux only: connections, plain and TLS, are read and written through
+# io_uring with tokio's `NetRing` rather than through epoll, and receive into
+# a buffer pool shared by the server instead of a buffer each. Needs the tokio
+# fork patched in below, and `RUSTFLAGS="--cfg tokio_unstable"`. A runtime
+# without io_uring, or a kernel older than 5.19, is served through epoll as
+# usual. No effect on other systems.
+io-uring = ["std", "tokio/io-uring", "dep:libc"]
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 curl = "0.4.33"
+
+[lints.rust]
+# set by `RUSTFLAGS="--cfg tokio_unstable"`, see the `io-uring` feature
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tokio_unstable)'] }
 
 [workspace]
 resolver = "2"
@@ -62,3 +78,11 @@ members = [
     "octane_macros",
     "octane_http"
 ]
+
+# The tokio fork with `tokio::io::uring::NetRing`, which the `io-uring`
+# feature uses. A feature can't change where a dependency comes from, and the
+# server, the TLS crates and the application must all share one tokio, so
+# this replaces tokio in every build of the workspace. A crate that enables
+# `io-uring` needs the same patch in its own workspace.
+[patch.crates-io]
+tokio = { git = "https://github.com/Daksh14/tokio", branch = "daksh14/ring-net-data-structure" }

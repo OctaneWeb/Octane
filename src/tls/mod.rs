@@ -1,5 +1,3 @@
-use tokio::net::TcpStream;
-
 pub mod openssl;
 pub mod rustls;
 
@@ -22,14 +20,4 @@ pub(crate) fn acceptor(
     settings: &crate::config::OctaneConfig,
 ) -> Result<Acceptor, Box<dyn std::error::Error>> {
     Ok(openssl::acceptor(settings)?)
-}
-
-pub trait AsMutStream {
-    fn stream_mut(&mut self) -> &mut TcpStream;
-}
-
-impl AsMutStream for TcpStream {
-    fn stream_mut(&mut self) -> &mut TcpStream {
-        self
-    }
 }

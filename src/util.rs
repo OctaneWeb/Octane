@@ -8,7 +8,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 use tokio::time::{sleep_until, Instant, Sleep};
 
 // Bytes read at once while waiting for a request or its body
-const READ_SIZE: usize = 8192;
+pub(crate) const READ_SIZE: usize = 8192;
 
 /// Append one read's worth of bytes from `reader` to `data`, returning how
 /// many arrived, 0 at the end of the stream.

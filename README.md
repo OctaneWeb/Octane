@@ -19,6 +19,7 @@ A high-powered web server aimed at minimizing dependencies while maintaining spe
 - Asynchronous design 🐆
 - Easy to use, intuitive design 🌱
 - TLS enabled, rustls/openssl ready 🔒
+- io_uring on Linux with the `io-uring` feature, see the crate docs for setup ⚡
 - Minimal dependencies (working to reduce them more!) 💕
 - no_std wasip3 support using fixed stack sizes! 💕
 

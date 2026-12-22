@@ -155,7 +155,6 @@ pub(crate) mod file_handler;
 #[doc(hidden)]
 pub mod fuzzing;
 #[cfg(feature = "std")]
-pub(crate) mod http;
 #[cfg(any(
     feature = "std",
     all(feature = "wasm", target_os = "wasi", target_env = "p3")

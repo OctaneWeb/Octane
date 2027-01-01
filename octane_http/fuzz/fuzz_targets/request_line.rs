@@ -49,7 +49,8 @@ fuzz_target!(|data: &[u8]| {
     }
     assert_eq!(fuzzing::path(&chunks.join("/")).as_ref(), Some(chunks));
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    if segments.iter().all(|s| *s != "." && *s != "..") {
+    // (of a whole url, only what follows the host is the path)
+    if !path.contains("://") && segments.iter().all(|s| *s != "." && *s != "..") {
         assert_eq!(segments, *chunks);
     }
 

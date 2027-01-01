@@ -24,21 +24,6 @@ pub(crate) struct Time {
 }
 
 impl Time {
-    pub(crate) fn now_http_date() -> Option<String> {
-        let stamp = Self::unix_timestamp()?;
-        HTTP_DATE_CACHE.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            if let Some((cached_stamp, cached_date)) = cache.as_ref() {
-                if *cached_stamp == stamp {
-                    return Some(cached_date.clone());
-                }
-            }
-            let stamp_i64 = stamp.try_into().ok()?;
-            let date = Self::time(stamp_i64)?.format();
-            *cache = Some((stamp, date.clone()));
-            Some(date)
-        })
-    }
     /// Call `f` with the current HTTP date, without copying it out of the
     /// per-thread cache
     pub(crate) fn with_http_date<R>(f: impl FnOnce(&str) -> R) -> Option<R> {

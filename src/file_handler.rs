@@ -3,15 +3,14 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fmt::{Display, Formatter};
 use std::fs::{File, Metadata};
-use std::path::PathBuf;
+use std::path::Path;
 
 /// The FileHandler structure is a helper struct
 /// to manage files, contents and extensions also
 /// to decide their mime types accordingly
 pub struct FileHandler {
-    pub file_name: String,
     pub file: tokio::fs::File,
-    pub extension: String,
+    pub mime_type: &'static str,
     pub meta: Metadata,
 }
 
@@ -28,21 +27,15 @@ impl FileHandlerError {
 }
 
 impl FileHandler {
-    /// Takes a Pathbuf and returns a FileHandler struct
-    pub fn handle_file(path: &PathBuf) -> Result<Self, Box<dyn Error>> {
+    /// Takes a path and returns a FileHandler struct
+    pub fn handle_file(path: &Path) -> Result<Self, Box<dyn Error>> {
         if let Ok(file) = File::open(path) {
             let meta = file.metadata()?;
             if meta.is_file() {
-                let extension = path
-                    .as_path()
-                    .extension()
-                    .and_then(OsStr::to_str)
-                    .unwrap_or("");
                 Ok(FileHandler {
-                    file_name: path.file_name().and_then(OsStr::to_str).unwrap().to_owned(),
                     // reads go through tokio's blocking pool, off the async workers
                     file: tokio::fs::File::from_std(file),
-                    extension: extension.to_owned(),
+                    mime_type: Self::mime_type_of(path),
                     meta,
                 })
             } else {
@@ -52,20 +45,13 @@ impl FileHandler {
             Err(Box::new(FileHandlerError::new(0)))
         }
     }
-    /// A helper method to get extension from a
-    /// PathBuf
-    pub fn get_extension(path: &PathBuf) -> String {
-        Self::mime_type(
-            path.as_path()
-                .extension()
-                .and_then(OsStr::to_str)
-                .unwrap_or("")
-                .to_string(),
-        )
+    /// The mime type for the extension of a path
+    pub fn mime_type_of(path: &Path) -> &'static str {
+        Self::mime_type(path.extension().and_then(OsStr::to_str).unwrap_or(""))
     }
     /// Perform a match on the extension and
     /// return the mime type accordingly
-    pub fn mime_type(extension: String) -> String {
+    pub fn mime_type(extension: &str) -> &'static str {
         match extension.to_lowercase().as_str() {
             // text types
             "css" => "text/css",
@@ -78,7 +64,7 @@ impl FileHandler {
             "abw" => "application/x-abiword",
             "arc" => "application/x-freearc",
             "azw" => "application/vnd.amazon.ebook",
-            "bin" => "applcation/octet-stream",
+            "bin" => "application/octet-stream",
             "bz" => "application/x-bzip",
             "bz2" => "application/x-bzip2",
             "csh" => "application/x-csh",
@@ -144,7 +130,6 @@ impl FileHandler {
             "woff2" => "font/woff2",
             _ => "text/plain",
         }
-        .to_owned()
     }
 }
 

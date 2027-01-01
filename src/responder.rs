@@ -13,7 +13,7 @@ use std::fmt;
 use std::fmt::Write;
 use std::io::Cursor;
 use std::marker::PhantomData;
-use std::path::PathBuf;
+use std::path::Path;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub(crate) type BoxReader = Box<dyn AsyncRead + Unpin + Send>;
@@ -161,7 +161,7 @@ impl<'a> Response<'a> {
         if let Some(content_len) = self.content_len {
             self.headers.set("Content-Length", content_len.to_string());
         }
-        if let Some(date) = Time::now_http_date() {
+        if let Some(date) = Time::with_http_date(str::to_owned) {
             self.headers.set("Date", date);
         }
         self.default_type();
@@ -229,9 +229,8 @@ impl<'a> Response<'a> {
     ///
     /// ```
     pub fn send_file(&mut self, file: &str) -> Result<Option<()>, Box<dyn Error>> {
-        let file = FileHandler::handle_file(&PathBuf::from(file))?;
-        self.headers
-            .set("Content-Type", FileHandler::mime_type(file.extension));
+        let file = FileHandler::handle_file(Path::new(file))?;
+        self.headers.set("Content-Type", file.mime_type);
         let len = file.meta.len() as usize;
         self.content_len = Some(len);
         self.auto_headers = true;
@@ -345,7 +344,7 @@ impl<'a> Response<'a> {
     /// );
     /// ```
     pub fn attachment(&mut self) -> &mut Self {
-        self.set("Content-Disposition", "attachment");
+        self.headers.set("Content-Disposition", "attachment");
         self
     }
     /// Sets the http `Content-Disposition` header field
@@ -370,9 +369,10 @@ impl<'a> Response<'a> {
     /// );
     /// ```
     pub fn attachment_with_filename(&mut self, file_name: &str) -> &mut Self {
-        let content_type = FileHandler::get_extension(&PathBuf::from(file_name));
-        self.set("Content-Disposition", &content_disposition(file_name));
-        self.set("Content-Type", &content_type);
+        let content_type = FileHandler::mime_type_of(Path::new(file_name));
+        self.headers
+            .set("Content-Disposition", content_disposition(file_name));
+        self.headers.set("Content-Type", content_type);
         self
     }
     /// Sets the Location header with a status code `302 FOUND`
@@ -393,7 +393,7 @@ impl<'a> Response<'a> {
     /// ```
     pub fn redirect(&mut self, location: &str) -> &mut Self {
         self.status(StatusCode::Found);
-        self.set("Location", location);
+        self.headers.set("Location", location.to_owned());
         self
     }
     /// Creates a cookie with the specified name

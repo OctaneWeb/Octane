@@ -179,38 +179,28 @@ pub(crate) fn parse_extended_query(query: &str) -> HashMap<String, QueryValue> {
                 if bytes[bytelen - 1] == b']' {
                     if let Some(i) = bytes.iter().rev().position(|&v| v == b'[') {
                         let ind = bytelen - i - 1;
-                        let outside = match String::from_utf8((&bytes[0..ind]).to_vec()) {
-                            Ok(v) => v,
-                            Err(_) => continue,
-                        };
-                        let inside =
-                            match String::from_utf8((&bytes[ind + 1..bytelen - 1]).to_vec()) {
-                                Ok(v) => v,
-                                Err(_) => continue,
-                            };
+                        // the brackets are ASCII, so these are character
+                        // boundaries
+                        let outside = name[..ind].to_owned();
+                        let inside = &name[ind + 1..bytelen - 1];
+                        // a name already used for another kind of value
+                        // keeps the first
                         if inside.is_empty() {
-                            if ret.get(&outside).is_none() {
-                                ret.insert(outside.clone(), QueryValue::Arr(Vec::new()));
-                            }
-                            match ret.get_mut(&outside) {
-                                Some(QueryValue::Arr(v)) => {
-                                    v.push(unescaped_val);
-                                    continue;
-                                }
-                                _ => continue,
+                            let arr = ret
+                                .entry(outside)
+                                .or_insert_with(|| QueryValue::Arr(Vec::new()));
+                            if let QueryValue::Arr(v) = arr {
+                                v.push(unescaped_val);
                             }
                         } else {
-                            if ret.get(&outside).is_none() {
-                                ret.insert(outside.clone(), QueryValue::Obj(HashMap::new()));
-                            }
-                            match ret.get_mut(&outside) {
-                                Some(QueryValue::Obj(v)) => {
-                                    v.insert(inside, unescaped_val);
-                                    continue;
-                                }
-                                _ => continue,
+                            let obj = ret
+                                .entry(outside)
+                                .or_insert_with(|| QueryValue::Obj(HashMap::new()));
+                            if let QueryValue::Obj(v) = obj {
+                                v.insert(inside.to_owned(), unescaped_val);
                             }
                         }
+                        continue;
                     }
                 }
                 ret.insert(decode(name).into_owned(), QueryValue::Str(unescaped_val));

@@ -79,7 +79,7 @@ impl RequestLine {
     fn from_parts(method: &str, target: &str, version: &str, has_extra: bool) -> Option<Self> {
         // only the path is used for routing, the query is kept apart
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        let path = PathBuf::parse_request(path).ok()?;
+        let path = PathBuf::parse_request(origin_path(path)).ok()?;
         // `get` avoids slicing through a multi-byte character and handles
         // versions shorter than the `HTTP/` prefix without panicking.
         let ver = version.get(5..).unwrap_or("");
@@ -112,6 +112,18 @@ impl RequestLine {
             query: query.to_owned(),
             version: enum_ver,
         })
+    }
+}
+
+// The path of a request target without its query. A target may be a whole
+// url, `http://host/path`, which servers have to accept (RFC 9112 section
+// 3.2.2): the path is what follows the host.
+fn origin_path(target: &str) -> &str {
+    let is_http =
+        |scheme: &str| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    match target.split_once("://") {
+        Some((scheme, rest)) if is_http(scheme) => rest.find('/').map_or("/", |at| &rest[at..]),
+        _ => target,
     }
 }
 
@@ -542,7 +554,7 @@ impl<'a> Request<'a> {
     ) -> Option<Self> {
         // borrowed from the head like the headers, from every Cookie field
         #[cfg(feature = "cookies")]
-        let cookies = headers.values("cookie").flat_map(Cookie::parse).collect();
+        let cookies = headers.values("cookie").flat_map(Cookie::pairs).collect();
         Some(Self {
             request_line,
             headers,
@@ -852,54 +864,6 @@ fn chunk_size(line: &[u8]) -> Result<usize, StatusCode> {
     })
 }
 
-/// The KeepAlive struct represents the value
-/// parsed in the KeepAlive header. It holds the
-/// timeout and max duration as a u64, (only http 1.0 and below)
-#[derive(Debug, PartialEq, Eq, Clone)]
-pub(crate) struct KeepAlive {
-    timeout: Option<u64>,
-    max: Option<u64>,
-}
-
-impl KeepAlive {
-    /// The parse method takes a single valid
-    /// `Keep-Alive` header and parses it to
-    /// return a KeepAlive struct
-    pub fn parse(header: &str) -> Self {
-        let mut ret = Self {
-            timeout: None,
-            max: None,
-        };
-        for tok in header.split(',') {
-            let trimmed = tok.trim();
-            let eq_ind = match trimmed.find('=') {
-                Some(v) => v,
-                None => continue,
-            };
-            let (name, val_str) = trimmed.split_at(eq_ind);
-            let val: u64 = match (&val_str[1..]).parse() {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            match name {
-                "timeout" => ret.timeout = Some(val),
-                "max" => ret.max = Some(val),
-                _ => continue,
-            };
-        }
-        ret
-    }
-    // Returns the amount of timeout specified in the keep alive header
-    pub fn timeout(&self) -> Option<u64> {
-        self.timeout
-    }
-    #[allow(dead_code)]
-    // Returns the amount of max requests specified in the keep alive header
-    pub fn max(&self) -> Option<u64> {
-        self.max
-    }
-}
-
 /// The MatchedRequest is the struct which you see
 /// when you have the `req` variable in the middleware closure.
 /// It implements Deref to Request so you can use
@@ -1110,22 +1074,6 @@ mod test {
         {
             assert!(Headers::parse(line).is_none(), "{:?}", line);
         }
-    }
-
-    #[test]
-    fn success_keepalive() {
-        // Parsing should work as expected.
-        let req = KeepAlive::parse("timeout=5, max=1000");
-        assert_eq!(req.timeout(), Some(5));
-        assert_eq!(req.max(), Some(1000));
-    }
-
-    #[test]
-    fn success_keepalive_edge() {
-        // Edge cases should work as expected.
-        let req = KeepAlive::parse("timeout=,test,max=a, timeout=5");
-        assert_eq!(req.timeout(), Some(5));
-        assert_eq!(req.max(), None);
     }
 
     #[test]

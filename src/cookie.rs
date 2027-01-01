@@ -221,28 +221,30 @@ impl<'a> Cookie<'a> {
         }
         Ok(())
     }
-    // Parse a request `Cookie` header (RFC 6265 section 5.4) and create a
-    // Vec with all the cookies in it, borrowing from the header. Pairs are
+    // Parse a request `Cookie` header (RFC 6265 section 5.4) into
+    // the cookies in it, borrowing from the header. Pairs are
     // split on `;` with or without the space after it, whitespace around
     // names and values and the quotes around a quoted value are dropped. A
     // pair without `=`, with a name that isn't a token or with a control
     // character in its value is skipped rather than failing the whole header.
     // Order and repeated names are kept, browsers send the most specific
     // cookie with a name first.
+    pub(crate) fn pairs(header: &'a str) -> impl Iterator<Item = Cookie<'a>> {
+        header.split(';').filter_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            let name = trim_ows(name);
+            let value = unquote(trim_ows(value));
+            if is_token(name) && !value.chars().any(is_ctl) {
+                Some(Cookie::new(name, value))
+            } else {
+                None
+            }
+        })
+    }
+    /// [`pairs`](Self::pairs), collected
+    #[cfg(any(test, feature = "fuzzing"))]
     pub(crate) fn parse(header: &'a str) -> Vec<Cookie<'a>> {
-        header
-            .split(';')
-            .filter_map(|pair| {
-                let (name, value) = pair.split_once('=')?;
-                let name = trim_ows(name);
-                let value = unquote(trim_ows(value));
-                if is_token(name) && !value.chars().any(is_ctl) {
-                    Some(Cookie::new(name, value))
-                } else {
-                    None
-                }
-            })
-            .collect()
+        Self::pairs(header).collect()
     }
     // Prepare the `Set-Cookie` header value, if the cookie is valid
     pub(crate) fn serialise(&self) -> Result<String, CookieError> {

@@ -3,8 +3,7 @@ use crate::connection::Connection;
 use crate::constants::B_CRLF;
 use crate::default;
 use crate::error::Error;
-use crate::http::Http;
-use crate::request::{BodyFraming, Headers, Request, RequestMethod};
+use crate::request::{BodyFraming, Headers, Request, RequestLine, RequestMethod};
 use crate::responder::{ResBody, Response};
 use crate::router::{Endpoint, Handler, Route, Router, RouterResult};
 use crate::server_builder::{ServerBuilder, Sockets};
@@ -38,16 +37,34 @@ const READ_BUFFER_KEPT: usize = 64 * 1024;
 // Whether a client is waiting for a `100 Continue` before sending a body
 // that will be read (RFC 9110 section 10.1.1). Not when the body is going to
 // be refused, or for HTTP/1.0 which can't ask for it.
-fn expects_continue(headers: &Headers, version: HttpVersion, max_body_size: usize) -> bool {
-    version == HttpVersion::Http11
+fn expects_continue(headers: &Headers, version: HttpVersion, framing: &BodyFraming) -> bool {
+    let has_body = match framing {
+        BodyFraming::Length(len) => *len > 0,
+        BodyFraming::Chunked => true,
+    };
+    has_body
+        && version == HttpVersion::Http11
         && headers
             .get("expect")
             .map_or(false, |value| value.eq_ignore_ascii_case("100-continue"))
-        && match headers.body_framing(version, max_body_size) {
-            Ok(BodyFraming::Length(len)) => len > 0,
-            Ok(BodyFraming::Chunked) => true,
-            Err(_) => false,
+}
+
+// Why a request can't be served whatever its body is, if it can't. Checked
+// before the body is asked for or read.
+fn refusal(request_line: &RequestLine, headers: &Headers) -> Option<StatusCode> {
+    match request_line.version {
+        // a missing Host and repeated ones (even with the same value) are
+        // both malformed (RFC 9112 section 3.2)
+        HttpVersion::Http11 if headers.host_count() != 1 => Some(StatusCode::BadRequest),
+        HttpVersion::Http11 | HttpVersion::Http10 => {
+            if request_line.method.is_some() {
+                None
+            } else {
+                Some(StatusCode::NotImplemented)
+            }
         }
+        _ => Some(StatusCode::HttpVersionNotSupported),
+    }
 }
 
 fn checked_connection_limit(configured: usize) -> io::Result<usize> {
@@ -277,13 +294,20 @@ impl Octane {
             accepting.as_mut().poll(cx)
         })
         .await?;
-        // every connection holds a permit until it's closed
-        let mut open = max_connections;
+        // Every connection holds a permit until it's closed. The free ones
+        // are taken at once, since there can be far more of them than
+        // `acquire_many` takes, and the rest as connections give them back.
+        let mut open = max_connections - connections.forget_permits(max_connections);
         while open > 0 {
             let batch = open.min(u32::MAX as usize);
-            let _ = connections.acquire_many(batch as u32).await;
+            if let Ok(permits) = connections.acquire_many(batch as u32).await {
+                permits.forget();
+            }
             open -= batch;
         }
+        // a TLS connection accepted just as the shutdown started may still
+        // be waiting for one, to find out and close
+        connections.add_permits(max_connections);
         Ok(())
     }
 
@@ -483,9 +507,14 @@ impl Octane {
                 raw.request_method.len() + raw.request_url.len() + raw.request_version.len() + 4;
             let head = start..start + raw.headers.len();
             let version = request_line.version;
-            let framing = headers.body_framing(version, settings.max_body_size);
-            let expects = buffered_body_len == 0
-                && expects_continue(&headers, version, settings.max_body_size);
+            if let Some(code) = refusal(&request_line, &headers) {
+                return Octane::fail(stream, code).await;
+            }
+            let framing = match headers.body_framing(version, settings.max_body_size) {
+                Ok(framing) => framing,
+                Err(code) => return Octane::fail(stream, code).await,
+            };
+            let expects = buffered_body_len == 0 && expects_continue(&headers, version, &framing);
             (
                 request_line,
                 head,
@@ -497,10 +526,6 @@ impl Octane {
         };
         // The raw view has ended, so `data` can be borrowed mutably again.
         let body_start = data.len() - buffered_body_len;
-        let framing = match framing {
-            Ok(framing) => framing,
-            Err(code) => return Octane::fail(stream, code).await,
-        };
         if expects {
             stream.write_all(CONTINUE).await?;
         }
@@ -519,15 +544,6 @@ impl Octane {
             Ok(parsed) => parsed,
             Err(code) => return Octane::fail(stream, code).await,
         };
-        // Detect http version and validate
-        let checker = Http::validate(&request);
-        if checker.is_malformed() {
-            let code = checker.err_code.unwrap_or(StatusCode::BadRequest);
-            return Octane::fail(stream, code).await;
-        }
-        if !request.request_line.method.is_some() {
-            return Octane::fail(stream, StatusCode::NotImplemented).await;
-        }
 
         let head_only = request.request_line.method == RequestMethod::Head;
         let version = request.request_line.version;
